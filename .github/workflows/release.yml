@@ -37,6 +37,7 @@ jobs:
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # stable
         with:
+          toolchain: stable
           targets: aarch64-apple-darwin
 
       - name: Rust cache
@@ -78,6 +79,7 @@ jobs:
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # stable
         with:
+          toolchain: stable
           targets: aarch64-apple-darwin
 
       - name: Rust cache
