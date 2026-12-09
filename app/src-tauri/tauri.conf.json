@@ -1,0 +1,53 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "RuVoice",
+  "version": "0.1.0",
+  "identifier": "com.ruvoice.studio",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["dmg", "app"],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "resources": {
+      "../../scripts/ruvoice": "scripts/ruvoice",
+      "../../scripts/data/eyo_safe.txt": "scripts/data/eyo_safe.txt",
+      "../../scripts/demo_voices": "scripts/demo_voices",
+      "../../scripts/voice_daemon.py": "scripts/voice_daemon.py",
+      "../../scripts/ruvoice_mcp.py": "scripts/ruvoice_mcp.py",
+      "../../requirements.txt": "requirements.txt",
+      "../../requirements.lock": "requirements.lock",
+      "../../THIRD_PARTY_NOTICES.md": "THIRD_PARTY_NOTICES.md"
+    },
+    "macOS": {
+      "minimumSystemVersion": "13.0"
+    }
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "RuVoice — Локальная русская озвучка",
+        "width": 1540,
+        "height": 840,
+        "resizable": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' data:; style-src 'self' 'unsafe-inline'; media-src 'self' asset: http://asset.localhost data:",
+      "assetProtocol": {
+        "enable": true,
+        "scope": ["$APPDATA/jobs/**", "$APPDATA/preview/**"]
+      }
+    }
+  }
+}
