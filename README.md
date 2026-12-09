@@ -2,7 +2,7 @@
 
 Локальная open-source система для озвучивания русских текстов и диалогов разными голосами на Apple Silicon (Metal GPU, `mlx-audio` + `silero-stress`).
 
-https://github.com/user-attachments/assets/be6d13da-0101-4a10-8b3f-ea09ab4a09d1
+https://github.com/user-attachments/assets/35adb6ce-a277-4531-8fb7-e1fb5976a069
 
 > 🔊 **Пример озвучки** (сценарий «Не тот замок» ниже): [Скачать оригинал `ruvoice-output.wav`](docs/ruvoice-output.wav?raw=true)
 
