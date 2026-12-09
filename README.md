@@ -4,6 +4,8 @@
 
 ![Интерфейс RuVoice](docs/screen.png)
 
+> 🔊 **Пример озвучки** (сценарий «Не тот замок» ниже): [Прослушать / скачать `ruvoice-output.wav`](docs/ruvoice-output.wav?raw=true)
+
 ## Возможности
 
 - **Русский фонетический препроцессинг (`scripts/ruvoice/`)**:
