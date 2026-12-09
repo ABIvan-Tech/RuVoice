@@ -49,18 +49,52 @@ class ModelDownloadTests(unittest.TestCase):
         started = threading.Event()
         calls = []
 
-        def download(repo, label, **kwargs):
-            calls.append(repo)
-            kwargs["on_progress"]({"downloaded_bytes": 20, "total_bytes": 100})
-            started.set()
-            if len(calls) == 1:
-                kwargs["cancel_event"].wait(timeout=2)
-                raise InterruptedError("cancelled")
+        class FakeProc:
+            def __init__(self, cmd, first_call):
+                self.cmd = cmd
+                self.first_call = first_call
+                self.terminated = threading.Event()
+                self.rc = None
 
-        with mock.patch.object(daemon, "ensure_hf_model_downloaded", side_effect=download), \
+                def lines():
+                    yield 'PROGRESS:{"downloaded_bytes": 20, "total_bytes": 100}\n'
+                    started.set()
+                    if self.first_call:
+                        self.terminated.wait(timeout=2)
+                        self.rc = -15
+                    else:
+                        yield 'PROGRESS:{"downloaded_bytes": 100, "total_bytes": 100}\n'
+                        self.rc = 0
+
+                self.stdout = lines()
+
+            def poll(self):
+                return self.rc
+
+            def terminate(self):
+                self.terminated.set()
+                self.rc = -15
+
+            def kill(self):
+                self.terminated.set()
+                self.rc = -9
+
+            def wait(self, timeout=None):
+                if self.rc is None:
+                    self.terminated.wait(timeout=timeout)
+                    if self.rc is None:
+                        self.rc = 0
+                return self.rc
+
+        def fake_popen(cmd, **kwargs):
+            calls.append(cmd[3])
+            return FakeProc(cmd, first_call=(len(calls) == 1))
+
+        with mock.patch.object(daemon.subprocess, "Popen", side_effect=fake_popen), \
              mock.patch.object(daemon, "model_cached", return_value=True):
             self.assertEqual(self.request("POST", {"model": "qwen"})[0], 202)
             self.assertTrue(started.wait(timeout=2))
+            self.wait_for("running")
             self.assertEqual(self.request("GET")[1]["downloaded_bytes"], 20)
             self.assertEqual(self.request("POST", {"model": "chatterbox"})[0], 409)
             self.assertEqual(self.request("DELETE")[1]["status"], "cancelling")
