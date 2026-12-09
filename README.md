@@ -1,5 +1,7 @@
 # RuVoice
 
+**Русский** | [English](README.en.md)
+
 Локальная open-source система для озвучивания русских текстов и диалогов разными голосами на Apple Silicon (Metal GPU, `mlx-audio` + `silero-stress`).
 
 https://github.com/user-attachments/assets/35adb6ce-a277-4531-8fb7-e1fb5976a069
