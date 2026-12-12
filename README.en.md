@@ -18,15 +18,17 @@ https://github.com/user-attachments/assets/35adb6ce-a277-4531-8fb7-e1fb5976a069
   - splitting long text into speech beats and pauses (`chunker.py`).
 - **Local Apple Silicon MLX engines**:
   - `qwen` (`Qwen3-TTS`): Russian-finetuned `siriusfreak/qwen3-tts-12hz-1.7b-ru-stress-cf` (including 8-bit and 4-bit quantized variants), base `1.7B` / `0.6B` `mlx-community/Qwen3-TTS-12Hz-*` models with zero-shot voice cloning, plus `VoiceDesign` and `CustomVoice` for creating new voices;
-  - `chatterbox` (`mlx-community/chatterbox-multilingual-v3`) — fast multilingual synthesis.
+  - `chatterbox` (`mlx-community/chatterbox-multilingual-v3`) — fast multilingual synthesis with `[laugh]` and `[sigh]` speech mark support;
+  - automatic optimization of long reference clips (selecting the cleanest 12-second window) and automatic unloading of idle models from unified memory (`RUVOICE_IDLE_UNLOAD_SECONDS`, `POST /v1/models/unload`).
 - **Tauri Desktop App (`app/`)**:
-  - pick any folder with voice reference samples (`.wav` / `.mp3` and optional `.txt` transcripts) with instant preview;
+  - pick any folder with voice reference samples (`.wav` / `.mp3` and optional `.txt` transcripts) with instant preview and automatic **quality audit** (duration, clipping, loudness, SNR/noise floor, silence ratio);
+  - built-in **DPDFNet2** denoiser (CPU ONNX, 48 kHz) in the **Tools** menu to clean noisy samples (`*_clean.wav`) while keeping the original;
   - built-in **Voice Generator** (`VoiceDesign` and `CustomVoice`): create new reference samples from a text description or preset timbres and save them straight into your voices folder;
-  - script editor with `[voice1]` / `[narrator]` speaker tags (also supports `<voice1>...</voice1>`) and `<pause=1.5>`, strict validation, and role-mapping table;
+  - script editor with `[voice1]` / `[narrator]` speaker tags (also supports `<voice1>...</voice1>`), `<pause=1.5>`, an **auto-markup dialogues** button, and strict validation;
   - stressed text preview before running synthesis;
   - pronunciation dictionary for names and neologisms: per-word stress overrides, stem-based rules, JSON/CSV import and export;
   - Ren'Py pipeline export: `.rpy`, SRT, CSV/JSON, and loudness-normalized per-line audio;
-  - single-utterance preview with caching and draft support;
+  - selection preview (including multi-speaker dialogues) with caching;
   - mini-player with interactive waveform, segment markers, live FFT spectrum, and `.wav` / `.mp3` export;
   - built-in MCP server for Claude Desktop, Claude Code CLI, Cursor, Codex, GitHub Copilot, and Antigravity: list voices, preprocess, synthesize, track jobs, and export from an AI agent.
 
