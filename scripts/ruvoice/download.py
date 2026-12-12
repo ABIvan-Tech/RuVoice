@@ -1,5 +1,6 @@
 """HuggingFace model cache inspection and progress-aware download helpers."""
 
+import fnmatch
 import os
 import shutil
 import threading
@@ -110,7 +111,13 @@ def ensure_hf_model_downloaded(
             from huggingface_hub import HfApi
 
             info = HfApi().model_info(repo_id, revision=revision, files_metadata=True)
-            repo_total_bytes[0] = sum(int(getattr(s, "size", 0) or 0) for s in (info.siblings or []))
+            siblings = info.siblings or []
+            if allow_patterns:
+                siblings = [
+                    s for s in siblings
+                    if any(fnmatch.fnmatch(getattr(s, "rfilename", "") or "", pat) for pat in allow_patterns)
+                ]
+            repo_total_bytes[0] = sum(int(getattr(s, "size", 0) or 0) for s in siblings)
             if repo_total_bytes[0] > 0:
                 on_progress({
                     "stage": "downloading_model",
@@ -238,6 +245,7 @@ if __name__ == "__main__":
     _repo = sys.argv[1]
     _label = sys.argv[2]
     _rev = sys.argv[3] if len(sys.argv) > 3 and sys.argv[3] else None
+    _allow = json.loads(sys.argv[4]) if len(sys.argv) > 4 and sys.argv[4] else None
 
     def _emit(ev: dict[str, Any]) -> None:
         print("PROGRESS:" + json.dumps(ev, ensure_ascii=False), flush=True)
@@ -246,5 +254,6 @@ if __name__ == "__main__":
         _repo,
         label=_label,
         revision=_rev,
+        allow_patterns=_allow,
         on_progress=_emit,
     )

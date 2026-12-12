@@ -1,3 +1,37 @@
+export interface SpeechMarkDef {
+  tag: string;
+  label: string;
+  supportedEngines: Array<"qwen" | "chatterbox">;
+}
+
+export const SPEECH_MARKS: SpeechMarkDef[] = [
+  { tag: "[laugh]", label: "Смех", supportedEngines: ["chatterbox"] },
+  { tag: "[sigh]", label: "Вздох", supportedEngines: ["chatterbox"] },
+  { tag: "[whisper]", label: "Шёпот", supportedEngines: [] },
+  { tag: "[sad]", label: "Грустно", supportedEngines: [] },
+  { tag: "[happy]", label: "Радостно", supportedEngines: [] },
+  { tag: "[slow]", label: "Медленно", supportedEngines: [] },
+  { tag: "[fast]", label: "Быстро", supportedEngines: [] },
+];
+
+const SPEECH_MARK_NAMES = new Set(
+  SPEECH_MARKS.map((m) => m.tag.slice(1, -1).toLowerCase()),
+);
+
+export function isSpeechMarkTag(tag: string): boolean {
+  return SPEECH_MARK_NAMES.has(tag.trim().toLowerCase());
+}
+
+export interface VoiceSampleQuality {
+  status: "ok" | "warn" | "bad";
+  duration_sec: number;
+  peak_db: number;
+  rms_db: number;
+  snr_db: number;
+  issues: string[];
+  advice: string;
+}
+
 export interface VoiceSample {
   id: string;
   name: string;
@@ -5,6 +39,7 @@ export interface VoiceSample {
   has_transcript: boolean;
   needs_whisper?: boolean;
   transcript: string;
+  quality?: VoiceSampleQuality;
 }
 
 export type ParsedItem =
@@ -118,6 +153,10 @@ export function parseMarkup(input: string): ParseResult {
 
     // 1. Standalone `[speaker]` switch-style header
     if (bracketSpeaker !== undefined) {
+      if (isSpeechMarkTag(bracketSpeaker)) {
+        pushTextSegment(activeSpeaker, full.trim());
+        continue;
+      }
       if (activePairedTag) {
         errors.push({
           line,
@@ -215,6 +254,79 @@ export function parseMarkup(input: string): ParseResult {
   }
 
   return { items, speakerTags, errors };
+}
+
+/**
+ * Automatically splits unannotated Russian prose/dialogue into `[narrator]`, `[voice1]`, `[voice2]` blocks.
+ */
+export function autoMarkupDialogues(rawText: string): string {
+  const trimmed = rawText.trim();
+  if (!trimmed) return rawText;
+  if (/^[ \t]*\[(?:narrator|voice\d+)\][ \t]*$/im.test(trimmed)) {
+    return rawText;
+  }
+
+  const lines = rawText.split(/\r?\n/);
+  const blocks: Array<{ tag: string; text: string }> = [];
+  let nextVoiceIndex = 1;
+
+  const pushBlock = (tag: string, text: string) => {
+    const clean = text.trim();
+    if (!clean) return;
+    const last = blocks[blocks.length - 1];
+    if (last && last.tag === tag) {
+      last.text = `${last.text}\n${clean}`;
+    } else {
+      blocks.push({ tag, text: clean });
+    }
+  };
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+
+    // Direct speech line starting with em-dash / en-dash / hyphen
+    const dashMatch = line.match(/^[—–-]\s+(.+)$/);
+    if (dashMatch) {
+      const voiceTag = `voice${nextVoiceIndex}`;
+      nextVoiceIndex = nextVoiceIndex === 1 ? 2 : 1;
+
+      const body = dashMatch[1];
+      // Split inline author remark: "Реплика! — сказал он. — Продолжение."
+      const parts = body.split(/\s+[—–-]\s+/);
+      if (parts.length === 1) {
+        pushBlock(voiceTag, parts[0]);
+      } else {
+        for (let i = 0; i < parts.length; i++) {
+          const part = parts[i].trim();
+          if (!part) continue;
+          if (i % 2 === 0) {
+            pushBlock(voiceTag, part);
+          } else {
+            pushBlock("narrator", part);
+          }
+        }
+      }
+      continue;
+    }
+
+    // Narrative line with quoted speech: `Он сказал: «Привет!»`
+    const quoteMatch = line.match(/^([^«"]+:\s*)[«"]([^»"]+)[»"](.*)$/);
+    if (quoteMatch) {
+      const [, lead, speech, tail] = quoteMatch;
+      const voiceTag = `voice${nextVoiceIndex}`;
+      nextVoiceIndex = nextVoiceIndex === 1 ? 2 : 1;
+      pushBlock("narrator", lead.trim());
+      pushBlock(voiceTag, speech.trim());
+      if (tail.trim()) pushBlock("narrator", tail.trim());
+      continue;
+    }
+
+    pushBlock("narrator", line);
+  }
+
+  if (blocks.length === 0) return rawText;
+  return blocks.map((b) => `[${b.tag}]\n${b.text}`).join("\n\n");
 }
 
 function normKey(s: string): string {

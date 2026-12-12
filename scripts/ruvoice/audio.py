@@ -153,3 +153,93 @@ def measure_lufs(audio: np.ndarray, sr: int) -> float:
     if not gated:
         return -70.0
     return -0.691 + 10.0 * np.log10(max(float(np.mean(gated)), 1e-12))
+
+
+def analyze_voice_sample(path) -> dict:
+    """Analyze a reference voice sample for duration, clipping, loudness, noise floor, and silence."""
+    import soundfile as sf
+
+    try:
+        audio, sr = sf.read(str(path), dtype="float32", always_2d=True)
+    except Exception:
+        return {
+            "status": "bad",
+            "duration_sec": 0.0,
+            "peak_db": -90.0,
+            "rms_db": -90.0,
+            "snr_db": 0.0,
+            "issues": ["Не удалось прочитать аудиофайл"],
+            "advice": "Проверьте формат файла (.wav или .mp3).",
+        }
+
+    if sr <= 0 or len(audio) == 0:
+        return {
+            "status": "bad",
+            "duration_sec": 0.0,
+            "peak_db": -90.0,
+            "rms_db": -90.0,
+            "snr_db": 0.0,
+            "issues": ["Пустой аудиофайл"],
+            "advice": "Выберите файл с записью речи от 5 секунд.",
+        }
+
+    mono = audio.mean(axis=1)
+    duration_sec = round(len(mono) / float(sr), 2)
+    peak = float(np.max(np.abs(mono)))
+    rms = float(np.sqrt(np.mean(mono * mono)))
+    peak_db = round(20.0 * float(np.log10(max(peak, 1e-9))), 1)
+    rms_db = round(20.0 * float(np.log10(max(rms, 1e-9))), 1)
+
+    frame_len = max(1, int(round(0.025 * sr)))
+    n_frames = len(mono) // frame_len
+    if n_frames >= 4:
+        frames = mono[: n_frames * frame_len].reshape(n_frames, frame_len)
+        frame_rms = np.sqrt(np.mean(frames * frames, axis=1))
+        frame_db = 20.0 * np.log10(np.maximum(frame_rms, 1e-9))
+        noise_floor_db = float(np.percentile(frame_db, 10))
+        speech_db = float(np.percentile(frame_db, 90))
+        snr_db = round(max(0.0, speech_db - noise_floor_db), 1)
+        silence_ratio = float(np.mean(frame_db < -50.0))
+    else:
+        speech_db = rms_db
+        snr_db = 0.0
+        silence_ratio = 1.0 if rms_db < -50.0 else 0.0
+
+    issues: list[str] = []
+    advice_parts: list[str] = []
+    status = "ok"
+
+    if duration_sec < 3.0:
+        status = "bad"
+        issues.append(f"Слишком короткий ({duration_sec:.1f} с)")
+        advice_parts.append("Желательно 5–15 с чистой речи.")
+    if peak_db > -0.3:
+        if status != "bad":
+            status = "warn"
+        issues.append("Есть клиппинг")
+        advice_parts.append("Уменьшите уровень записи или нормализуйте файл.")
+    if rms_db < -34.0:
+        if status != "bad":
+            status = "warn"
+        issues.append("Слишком тихо")
+        advice_parts.append("Говорите ближе к микрофону или поднимите громкость.")
+    if speech_db > -45.0 and snr_db < 15.0:
+        if status != "bad":
+            status = "warn"
+        issues.append(f"Фоновый шум (SNR {snr_db:.0f} дБ)")
+        advice_parts.append("Запишите сэмпл в более тихом помещении.")
+    if silence_ratio > 0.65:
+        if status != "bad":
+            status = "warn"
+        issues.append("Много тишины")
+        advice_parts.append("Обрежьте длинные паузы в начале или конце.")
+
+    return {
+        "status": status,
+        "duration_sec": duration_sec,
+        "peak_db": peak_db,
+        "rms_db": rms_db,
+        "snr_db": snr_db,
+        "issues": issues,
+        "advice": " ".join(advice_parts) if advice_parts else "Хорошее качество для клонирования.",
+    }

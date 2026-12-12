@@ -881,6 +881,33 @@ async fn delete_model_cache(state: State<'_, DaemonState>, model: String) -> Res
 }
 
 #[tauri::command]
+async fn denoise_voice_sample(
+    state: State<'_, DaemonState>,
+    sample_path: String,
+) -> Result<Value, String> {
+    let (base, token) = daemon_endpoint(&state)?;
+    let resp = state
+        .http_client
+        .post(format!("{}/v1/voices/denoise", base))
+        .bearer_auth(&token)
+        .timeout(Duration::from_secs(120))
+        .json(&json!({ "sample_path": sample_path }))
+        .send()
+        .await
+        .map_err(|e| format!("Ошибка шумоподавления: {}", e))?;
+    let status = resp.status();
+    let body: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("Некорректный ответ шумодава: {}", e))?;
+    if !status.is_success() {
+        let msg = body["error"].as_str().unwrap_or("Ошибка шумоподавления");
+        return Err(msg.to_string());
+    }
+    Ok(body)
+}
+
+#[tauri::command]
 fn daemon_status(state: State<'_, DaemonState>) -> Value {
     let ready = state.proc.lock().map(|g| g.is_some()).unwrap_or(false);
     let status = state.status.lock().ok().and_then(|g| g.clone());
@@ -2349,6 +2376,7 @@ pub fn run() {
             let demo_item = MenuItem::with_id(app, "menu-demo", "Демосцена", true, None::<&str>)?;
             let stress_preview_item = MenuItem::with_id(app, "menu-stress-preview", "Просмотреть ударения", true, None::<&str>)?;
             let utt_preview_item = MenuItem::with_id(app, "menu-utt-preview", "Прослушать выделенное", true, None::<&str>)?;
+            let denoise_item = MenuItem::with_id(app, "menu-denoise", "Убрать шум (DPDFNet2)…", true, None::<&str>)?;
             let models_item = MenuItem::with_id(app, "menu-models", "Модели…", true, None::<&str>)?;
             let mcp_item = MenuItem::with_id(app, "menu-mcp", "Подключение MCP…", true, None::<&str>)?;
             let tools_menu = Submenu::with_items(
@@ -2359,6 +2387,7 @@ pub fn run() {
                     &demo_item,
                     &stress_preview_item,
                     &utt_preview_item,
+                    &denoise_item,
                     &PredefinedMenuItem::separator(app)?,
                     &models_item,
                     &mcp_item,
@@ -2393,6 +2422,7 @@ pub fn run() {
             get_model_download,
             cancel_model_download,
             delete_model_cache,
+            denoise_voice_sample,
             daemon_status,
             restart_daemon,
             open_log,

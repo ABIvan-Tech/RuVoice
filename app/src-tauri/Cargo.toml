@@ -1,6 +1,6 @@
 [package]
 name = "ruvoice-app"
-version = "0.1.0"
+version = "0.1.1"
 description = "RuVoice local Russian TTS desktop application"
 edition = "2021"
 

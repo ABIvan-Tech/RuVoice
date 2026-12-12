@@ -13,6 +13,7 @@ from ..audio import apply_smooth_fades
 from ..chunker import split_paragraphs_for_qwen
 from ..download import ensure_hf_model_downloaded, resolve_hf_model_path
 from ..numerals import normalize_numbers_for_russian_tts
+from ..speech_marks import sanitize_speech_marks
 from ..stress import prepare_text_for_qwen
 
 DEFAULT_QWEN_MODEL = "siriusfreak/qwen3-tts-12hz-1.7b-ru-stress-cf"
@@ -109,6 +110,7 @@ def synthesize_qwen_text(
     if cancel_event is not None and cancel_event.is_set():
         raise GenerationCancelled("Cancelled before synthesis")
 
+    text = sanitize_speech_marks(text, "qwen")
     preprocessed_text = (
         prepare_text_for_qwen(text)
         if use_stress

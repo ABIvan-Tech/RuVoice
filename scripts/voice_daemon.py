@@ -57,6 +57,14 @@ from ruvoice import (  # noqa: E402
     scan_voice_folder,
     trim_edge_silence,
 )
+from ruvoice.audio import analyze_voice_sample  # noqa: E402
+from ruvoice.denoise import (  # noqa: E402
+    DPDFNET_ONNX_FILE,
+    DPDFNET_REPO_ID,
+    DPDFNET_REVISION,
+    denoise_voice_sample,
+)
+from ruvoice.voices import prepare_optimal_reference_clip  # noqa: E402
 from ruvoice.stress import (  # noqa: E402
     find_unknown_words,
     get_user_dictionary,
@@ -85,6 +93,7 @@ MAX_SPEAKER_CHANGE_PAUSE = 5.0
 MAX_ITEM_PAUSE = 30.0
 LEAD_IN_SEC = 0.50
 LEAD_OUT_SEC = 0.50
+DEFAULT_IDLE_UNLOAD_SECONDS = float(os.environ.get("RUVOICE_IDLE_UNLOAD_SECONDS", "600"))
 
 _QWEN_REQUIRED_FILES = (
     "config.json", "model.safetensors", "vocab.json", "merges.txt",
@@ -165,6 +174,7 @@ MODEL_DOWNLOADS = {
         "config.json", "model.safetensors", "tokenizer.json", "Cangjie5_TC.json",
     )),
     "whisper": ("mlx-community/whisper-large-v3-turbo", WHISPER_REVISION, ("config.json", "weights.safetensors")),
+    "dpdfnet2": (DPDFNET_REPO_ID, DPDFNET_REVISION, (DPDFNET_ONNX_FILE,)),
 }
 
 QWEN_STRESS_MODELS = {"qwen", "qwen_ru_8bit", "qwen_ru_4bit"}
@@ -230,6 +240,8 @@ class ModelDownloads:
             env["PYTHONUNBUFFERED"] = "1"
             env["HF_HUB_DISABLE_XET"] = "1"
             cmd = [sys.executable, "-m", "ruvoice.download", repo, model, revision or ""]
+            if model == "dpdfnet2":
+                cmd.append(json.dumps(list(_files)))
             proc = subprocess.Popen(
                 cmd,
                 cwd=str(SCRIPT_DIR),
@@ -399,6 +411,25 @@ def _build_stitch_plan(
     return plan
 
 
+_QUALITY_CACHE: dict[tuple[str, int, int], dict] = {}
+
+
+def _cached_sample_quality(path: Path) -> dict:
+    try:
+        st = path.stat()
+        key = (str(path), st.st_mtime_ns, st.st_size)
+    except OSError:
+        return analyze_voice_sample(path)
+    cached = _QUALITY_CACHE.get(key)
+    if cached is not None:
+        return cached
+    res = analyze_voice_sample(path)
+    if len(_QUALITY_CACHE) > 256:
+        _QUALITY_CACHE.clear()
+    _QUALITY_CACHE[key] = res
+    return res
+
+
 def _serialize_voice_samples(samples) -> list[dict]:
     return [
         {
@@ -408,6 +439,7 @@ def _serialize_voice_samples(samples) -> list[dict]:
             "has_transcript": s.has_transcript,
             "needs_whisper": not s.has_transcript and not s.path.with_suffix(".nonru").exists(),
             "transcript": s.transcript,
+            "quality": _cached_sample_quality(s.path),
         }
         for s in samples
     ]
@@ -584,6 +616,7 @@ class EngineManager:
         voice_preparer=None,
         data_dir: Path | None = None,
         voice_root: Path | None = None,
+        idle_unload_seconds: float | None = None,
     ):
         self._lock = threading.Lock()
         self._batch_lock = threading.Lock()
@@ -592,6 +625,15 @@ class EngineManager:
         self._active_engine: str | None = None
         self._model: Any = None
         self._conditionals_cache: OrderedDict[str, Any] = OrderedDict()
+        self._last_used_at: float | None = None
+        self._idle_unload_seconds: float = max(
+            0.0,
+            float(
+                DEFAULT_IDLE_UNLOAD_SECONDS
+                if idle_unload_seconds is None
+                else idle_unload_seconds
+            ),
+        )
         self._model_loader = model_loader
         self._synthesizer = synthesizer
         self._voice_preparer = voice_preparer
@@ -609,6 +651,8 @@ class EngineManager:
         self._jobs_dir.mkdir(parents=True, exist_ok=True)
         self._preview_dir = self._data_dir / "preview"
         self._preview_dir.mkdir(parents=True, exist_ok=True)
+        self._ref_cache_dir = self._data_dir / "ref_cache"
+        self._ref_cache_dir.mkdir(parents=True, exist_ok=True)
         self._preview_cancel: threading.Event | None = None
         self._consent_file = self._data_dir / "consent.json"
         self._consent_lock = threading.Lock()
@@ -626,6 +670,26 @@ class EngineManager:
     @property
     def active_engine(self) -> str | None:
         return self._active_engine
+
+    @property
+    def idle_unload_seconds(self) -> float:
+        return self._idle_unload_seconds
+
+    def set_idle_unload_seconds(self, seconds: float) -> float:
+        value = max(0.0, float(seconds))
+        self._idle_unload_seconds = value
+        return value
+
+    def idle_seconds(self) -> float | None:
+        engine = self._active_engine
+        last = self._last_used_at
+        if engine is None or last is None:
+            return None
+        return round(max(0.0, time.monotonic() - last), 2)
+
+    def touch_activity(self) -> None:
+        if self._active_engine is not None:
+            self._last_used_at = time.monotonic()
 
     @property
     def data_dir(self) -> Path:
@@ -680,7 +744,42 @@ class EngineManager:
             self._active_engine = None
             self._active_voice_design_key = None
             self._active_qwen_key = None
+            self._last_used_at = None
             self._clear_mlx_cache()
+
+    def unload_now(self) -> dict:
+        if not self._batch_lock.acquire(blocking=False):
+            raise JobConflictError("Движок занят синтезом. Дождитесь завершения перед выгрузкой модели.")
+        try:
+            with self._lock:
+                prev = self._active_engine
+                self.unload_locked()
+                return {
+                    "unloaded": prev is not None,
+                    "previous_engine": prev,
+                    "active_engine": None,
+                }
+        finally:
+            self._batch_lock.release()
+
+    def maybe_unload_idle(self) -> bool:
+        timeout = self._idle_unload_seconds
+        if timeout <= 0:
+            return False
+        if not self._batch_lock.acquire(blocking=False):
+            return False
+        try:
+            with self._lock:
+                if self._active_engine is None or self._last_used_at is None:
+                    return False
+                if (time.monotonic() - self._last_used_at) < timeout:
+                    return False
+                prev = self._active_engine
+                print(f"💤 [Voice Daemon] Auto-unloading idle engine '{prev}' after {timeout:.0f}s.")
+                self.unload_locked()
+                return True
+        finally:
+            self._batch_lock.release()
 
     def ensure_engine_locked(
         self,
@@ -698,6 +797,7 @@ class EngineManager:
             and (engine != "voice_design" or active_vd == voice_design_key)
             and (engine != "qwen" or active_qwen == qwen_key)
         ):
+            self._last_used_at = time.monotonic()
             return self._model
 
         if self._active_engine is not None:
@@ -722,6 +822,7 @@ class EngineManager:
             self._model = load_chatterbox_model()
 
         self._active_engine = engine
+        self._last_used_at = time.monotonic()
         return self._model
 
     def delete_model_cache(self, model_key: str) -> dict:
@@ -888,6 +989,13 @@ class EngineManager:
             f"v2_pause|{model_id}|{sample_path}|{synth_text}|{int(is_draft)}".encode("utf-8")
         ).hexdigest()[:16]
 
+    def _optimize_reference_clip(self, sample_path: Path, ref_text: str, engine: str) -> Path:
+        if engine == "chatterbox":
+            return prepare_optimal_reference_clip(sample_path, self._ref_cache_dir)
+        if engine == "qwen" and not ref_text.strip() and not sample_path.with_suffix(".txt").is_file():
+            return prepare_optimal_reference_clip(sample_path, self._ref_cache_dir)
+        return sample_path
+
     def preview_utterance(
         self,
         engine: str,
@@ -931,15 +1039,16 @@ class EngineManager:
                 raise RuntimeError("Сначала скачайте выбранную модель")
             with self._lock:
                 resolved_ref = ref_text.strip()
+                effective_sample = self._optimize_reference_clip(sample_path, resolved_ref, engine)
                 if engine == "qwen" and not resolved_ref and not sample_path.with_suffix(".nonru").exists():
                     if self._voice_preparer is not None:
-                        resolved_ref = self._voice_preparer(sample_path)
+                        resolved_ref = self._voice_preparer(effective_sample)
                     else:
                         if not model_cached("whisper"):
                             raise RuntimeError("Для голосового сэмпла без транскрипта скачайте Whisper")
                         if self._active_engine is not None:
                             self.unload_locked()
-                        resolved_ref = ensure_russian_transcript(sample_path)
+                        resolved_ref = ensure_russian_transcript(effective_sample)
                 model = self.ensure_engine_locked(engine, qwen_key=qwen_key)
                 pause_pattern = re.compile(r"(<pause\s*=\s*\d+(?:[.,]\d+)?\s*>)", re.IGNORECASE)
                 raw_parts = [p for p in pause_pattern.split(synth_text) if p and p.strip()]
@@ -959,7 +1068,7 @@ class EngineManager:
                         model=model,
                         engine=engine,
                         text=part_text,
-                        sample_path=sample_path,
+                        sample_path=effective_sample,
                         ref_text=resolved_ref,
                         cancel_event=cancel_ev,
                         use_stress=(qwen_key in QWEN_STRESS_MODELS),
@@ -1535,8 +1644,9 @@ class EngineManager:
                                     "beat_index": 0,
                                     "total_beats": 1,
                                 })
+                            eff_spath = self._optimize_reference_clip(spath, "", engine)
                             if self._voice_preparer is not None:
-                                prepared_transcripts[str(spath)] = self._voice_preparer(spath)
+                                prepared_transcripts[str(spath)] = self._voice_preparer(eff_spath)
                             else:
                                 def _dl_cb(ev: dict):
                                     if on_progress is not None:
@@ -1545,7 +1655,7 @@ class EngineManager:
                                         on_progress(ev)
 
                                 prepared_transcripts[str(spath)] = ensure_russian_transcript(
-                                    spath,
+                                    eff_spath,
                                     on_progress=_dl_cb,
                                 )
 
@@ -2143,6 +2253,9 @@ def make_handler(
                 self._send_json(200, {
                     "status": "ok",
                     "active_engine": manager.active_engine,
+                    "model_loaded": manager.active_engine is not None,
+                    "idle_unload_seconds": manager.idle_unload_seconds,
+                    "idle_seconds": manager.idle_seconds(),
                     "supported_engines": ["qwen", "chatterbox"],
                     "models": {
                         "qwen": DEFAULT_QWEN_MODEL,
@@ -2300,6 +2413,23 @@ def make_handler(
                     self._send_json(409, {"error": str(exc)})
                 return
 
+            if self.path == "/v1/voices/denoise":
+                req = self._read_json_body()
+                if req is None:
+                    return
+                sample_path_str = str(req.get("sample_path") or "").strip()
+                try:
+                    sample_path = manager.validate_sample_path(sample_path_str)
+                    res = denoise_voice_sample(sample_path)
+                    self._send_json(200, res)
+                except InvalidRequestError as exc:
+                    self._send_json(400, {"error": str(exc)})
+                except FileNotFoundError as exc:
+                    self._send_json(404, {"error": str(exc)})
+                except Exception as exc:
+                    self._send_json(500, {"error": str(exc)})
+                return
+
             if self.path == "/v1/voices/scan":
                 req = self._read_json_body()
                 if req is None:
@@ -2357,6 +2487,26 @@ def make_handler(
 
             if self.path == "/v1/preview/cancel":
                 self._send_json(200, {"cancelled": manager.cancel_preview()})
+                return
+
+            if self.path == "/v1/models/unload":
+                try:
+                    self._send_json(200, manager.unload_now())
+                except JobConflictError as exc:
+                    self._send_json(409, {"error": str(exc)})
+                return
+
+            if self.path == "/v1/settings/idle-unload":
+                req = self._read_json_body()
+                if req is None:
+                    return
+                try:
+                    secs = float(req.get("seconds", 600))
+                except (TypeError, ValueError):
+                    self._send_json(400, {"error": "Field 'seconds' must be a number"})
+                    return
+                updated = manager.set_idle_unload_seconds(secs)
+                self._send_json(200, {"idle_unload_seconds": updated})
                 return
 
             if self.path == "/v1/models/delete":
@@ -2603,6 +2753,19 @@ def run_daemon(
     # Warm accentizer in background on startup so first preview/synthesis has zero cold lag
     # and never races with batch synthesis.
     threading.Thread(target=get_accentizer, daemon=True).start()
+
+    def _watch_idle():
+        while True:
+            interval = 15.0
+            if mgr.idle_unload_seconds > 0:
+                interval = min(15.0, max(0.5, mgr.idle_unload_seconds / 2.0))
+            time.sleep(interval)
+            try:
+                mgr.maybe_unload_idle()
+            except Exception:
+                pass
+
+    threading.Thread(target=_watch_idle, daemon=True).start()
 
     token = os.environ.get("RUVOICE_DAEMON_TOKEN") or secrets.token_hex(32)
     server = create_server(host=host, port=port, manager=mgr, auth_token=token)

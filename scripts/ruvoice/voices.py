@@ -2,8 +2,12 @@
 
 from dataclasses import dataclass
 import gc
+import hashlib
 from pathlib import Path
 import re
+
+import numpy as np
+import soundfile as sf
 
 from .download import ensure_hf_model_downloaded, resolve_hf_model_path
 from .paths import DEFAULT_VOICE_SAMPLES_ROOT
@@ -82,6 +86,62 @@ def read_sample_transcript(audio_file: Path) -> str:
         if k in stem_key:
             return text
     return ""
+
+
+MAX_OPTIMAL_REF_SECONDS = 12.0
+
+
+def prepare_optimal_reference_clip(
+    audio_file: Path,
+    cache_dir: Path,
+    max_seconds: float = MAX_OPTIMAL_REF_SECONDS,
+) -> Path:
+    """Return a <= max_seconds reference clip, picking the clearest speech window if longer."""
+    try:
+        info = sf.info(str(audio_file))
+        duration = float(info.frames) / float(info.samplerate) if info.samplerate > 0 else 0.0
+    except Exception:
+        return audio_file
+
+    if duration <= max_seconds or duration <= 0.0:
+        return audio_file
+
+    stat = audio_file.stat()
+    key_raw = f"{audio_file.resolve()}:{stat.st_mtime_ns}:{stat.st_size}:{max_seconds:.2f}"
+    digest = hashlib.sha256(key_raw.encode("utf-8")).hexdigest()[:16]
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    cached_wav = cache_dir / f"ref_{digest}_{int(round(max_seconds))}s.wav"
+    if cached_wav.is_file() and cached_wav.stat().st_size > 0:
+        return cached_wav
+
+    try:
+        audio, sr = sf.read(str(audio_file), dtype="float32", always_2d=True)
+    except Exception:
+        return audio_file
+
+    if sr <= 0 or len(audio) == 0:
+        return audio_file
+
+    mono = audio.mean(axis=1)
+    win_samples = int(round(max_seconds * sr))
+    if len(mono) <= win_samples:
+        return audio_file
+
+    step = max(1, int(round(0.5 * sr)))
+    best_start = 0
+    best_energy = -1.0
+    for start in range(0, len(mono) - win_samples + 1, step):
+        seg = mono[start : start + win_samples]
+        energy = float(np.mean(seg * seg))
+        if energy > best_energy:
+            best_energy = energy
+            best_start = start
+
+    clipped = audio[best_start : best_start + win_samples]
+    if clipped.shape[1] == 1:
+        clipped = clipped[:, 0]
+    sf.write(str(cached_wav), clipped, sr, format="WAV", subtype="PCM_16")
+    return cached_wav
 
 
 def _find_whisper_model() -> str:

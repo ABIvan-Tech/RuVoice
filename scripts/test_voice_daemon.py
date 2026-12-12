@@ -221,6 +221,7 @@ class MockEngineTests(unittest.TestCase):
                 "qwen_06b_base_8bit",
                 "chatterbox",
                 "whisper",
+                "dpdfnet2",
                 "voice_design",
                 "voice_design_4bit",
                 "voice_design_6bit",
@@ -1228,6 +1229,118 @@ class MockEngineTests(unittest.TestCase):
         self.assertEqual(fb_manifest["utterances"][0]["speaker"], "narrator")
         self.assertEqual(fb_manifest["utterances"][0]["text"], "Первая реплика.")
         self.assertEqual(fb_manifest["utterances"][0]["start_ms"], res["utterances"][0]["start_ms"])
+
+
+class FeatureEnhancementTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp_dir.name)
+        self.voices_dir = self.root / "voices"
+        self.voices_dir.mkdir(parents=True, exist_ok=True)
+        self.sample_wav = self.voices_dir / "hero.wav"
+        sr = 24000
+        t = np.linspace(0, 3.2, int(sr * 3.2), endpoint=False)
+        speech = (0.25 * np.sin(2 * np.pi * 220 * t)).astype(np.float32)
+        pause = (0.001 * np.random.default_rng(42).standard_normal(int(sr * 0.8))).astype(np.float32)
+        sig = np.concatenate([pause, speech])
+        sf.write(str(self.sample_wav), sig, sr, format="WAV", subtype="PCM_16")
+        (self.voices_dir / "hero.txt").write_text("Привет, проверка голоса.", encoding="utf-8")
+
+    def tearDown(self):
+        self.tmp_dir.cleanup()
+
+    def test_idle_unload_and_manual_unload(self):
+        def fake_loader(engine):
+            return {"engine": engine}
+
+        mgr = vd.EngineManager(
+            model_loader=fake_loader,
+            data_dir=self.root / "data",
+            voice_root=self.voices_dir,
+            idle_unload_seconds=0.05,
+        )
+        with mgr._lock:
+            mgr.ensure_engine_locked("qwen")
+        self.assertEqual(mgr.active_engine, "qwen")
+        self.assertFalse(mgr.maybe_unload_idle())
+        time.sleep(0.08)
+        self.assertTrue(mgr.maybe_unload_idle())
+        self.assertIsNone(mgr.active_engine)
+
+        with mgr._lock:
+            mgr.ensure_engine_locked("chatterbox")
+        res = mgr.unload_now()
+        self.assertTrue(res["unloaded"])
+        self.assertEqual(res["previous_engine"], "chatterbox")
+        self.assertIsNone(mgr.active_engine)
+
+    def test_optimal_reference_clip_trims_long_audio(self):
+        from ruvoice.voices import prepare_optimal_reference_clip
+
+        short_clip = prepare_optimal_reference_clip(self.sample_wav, self.root / "ref_cache", max_seconds=12.0)
+        self.assertEqual(short_clip, self.sample_wav)
+
+        long_wav = self.voices_dir / "long_hero.wav"
+        sr = 24000
+        t = np.linspace(0, 20.0, int(sr * 20.0), endpoint=False)
+        sig = (0.2 * np.sin(2 * np.pi * 220 * t)).astype(np.float32)
+        sf.write(str(long_wav), sig, sr, format="WAV", subtype="PCM_16")
+
+        trimmed = prepare_optimal_reference_clip(long_wav, self.root / "ref_cache", max_seconds=12.0)
+        self.assertNotEqual(trimmed, long_wav)
+        self.assertAlmostEqual(sf.info(str(trimmed)).duration, 12.0, delta=0.1)
+
+    def test_speech_marks_sanitization(self):
+        from ruvoice.speech_marks import sanitize_speech_marks
+
+        src = "[laugh] Привет, [whisper] это тест [sigh] речи [fast]!"
+        self.assertEqual(sanitize_speech_marks(src, "qwen"), "Привет, это тест речи!")
+        self.assertEqual(sanitize_speech_marks(src, "chatterbox"), "[laugh] Привет, это тест [sigh] речи!")
+
+    def test_voice_sample_quality_audit(self):
+        from ruvoice.audio import analyze_voice_sample
+
+        ok_res = analyze_voice_sample(self.sample_wav)
+        self.assertEqual(ok_res["status"], "ok")
+
+        short_wav = self.voices_dir / "short.wav"
+        sf.write(str(short_wav), np.ones(24000, dtype=np.float32) * 0.2, 24000, format="WAV", subtype="PCM_16")
+        bad_res = analyze_voice_sample(short_wav)
+        self.assertEqual(bad_res["status"], "bad")
+
+        clip_wav = self.voices_dir / "clipped.wav"
+        sf.write(str(clip_wav), np.ones(24000 * 4, dtype=np.float32), 24000, format="WAV", subtype="PCM_16")
+        warn_res = analyze_voice_sample(clip_wav)
+        self.assertEqual(warn_res["status"], "warn")
+
+    def test_denoise_voice_sample_pipeline(self):
+        from ruvoice import denoise
+
+        class FakeSession:
+            def run(self, _outs, feeds):
+                spec = feeds["spec"]
+                return spec, feeds["state"]
+
+        class FakeModel:
+            def __init__(self):
+                self.win = 960
+                self.hop = 480
+                self.delay = self.win * 2
+                self.init_state = np.zeros(8, dtype=np.float32)
+                s = np.sin(0.5 * np.pi * (np.arange(self.win) + 0.5) / self.hop)
+                self.window = np.sin(0.5 * np.pi * s * s).astype(np.float32)
+                self.names = ("spec", "state", "out_spec", "out_state")
+                self.session = FakeSession()
+
+        with mock.patch.object(denoise, "_get_model", return_value=FakeModel()):
+            res = denoise.denoise_voice_sample(self.sample_wav, model_path=Path("fake.onnx"))
+
+        out_wav = Path(res["output_path"])
+        self.assertTrue(out_wav.is_file())
+        self.assertTrue(out_wav.with_suffix(".txt").is_file())
+        self.assertEqual(out_wav.name, "hero_clean.wav")
+        self.assertIn("quality", res)
+        self.assertIn("before_quality", res)
 
 
 if __name__ == "__main__":

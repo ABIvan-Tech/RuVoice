@@ -12,9 +12,13 @@ import { DEMO_SCRIPT } from "./lib/demo";
 import { MiniPlayer, SegmentMeta } from "./components/MiniPlayer";
 import {
   autoMapVoices,
+  autoMarkupDialogues,
   getMissingMappedTags,
+  isSpeechMarkTag,
   parseMarkup,
+  SPEECH_MARKS,
   VoiceSample,
+  VoiceSampleQuality,
 } from "./lib/markup";
 import {
   EngineKind,
@@ -41,6 +45,7 @@ const modelSizes: Partial<Record<ModelName, number>> = {
   qwen_06b_base_8bit: 1_990_000_000,
   chatterbox: 2_720_000_000,
   whisper: 1_614_000_000,
+  dpdfnet2: 8_000_000,
   custom_06b_8bit: 2_000_000_000,
   custom_17b_8bit: 3_100_000_000,
   custom_17b_bf16: 4_500_000_000,
@@ -178,6 +183,15 @@ export const App: React.FC = () => {
   const [dictOpen, setDictOpen] = useState(false);
   const [mcpOpen, setMcpOpen] = useState(false);
   const [licensesOpen, setLicensesOpen] = useState(false);
+  const [denoiseOpen, setDenoiseOpen] = useState(false);
+  const [denoiseSamplePath, setDenoiseSamplePath] = useState("");
+  const [denoiseBusy, setDenoiseBusy] = useState(false);
+  const [denoiseError, setDenoiseError] = useState<string | null>(null);
+  const [denoiseResult, setDenoiseResult] = useState<{
+    output_path: string;
+    before_quality?: VoiceSampleQuality;
+    quality?: VoiceSampleQuality;
+  } | null>(null);
   const [voiceDesignTag, setVoiceDesignTag] = useState<string | null>(null);
   const [pendingConsentAction, setPendingConsentAction] = useState<(() => void) | null>(null);
   const [pipelineOpen, setPipelineOpen] = useState(false);
@@ -189,6 +203,8 @@ export const App: React.FC = () => {
   const [cacheClearing, setCacheClearing] = useState(false);
   const [hasSelection, setHasSelection] = useState(false);
   const uttPreviewAudioRef = useRef<HTMLAudioElement | null>(null);
+  const uttPreviewAbortRef = useRef(false);
+  const uttPreviewTimerRef = useRef<number | null>(null);
   const stressPreRef = useRef<HTMLPreElement | null>(null);
   const stressRefreshTimerRef = useRef<number | null>(null);
   const syncingScrollRef = useRef<"editor" | "stress" | null>(null);
@@ -571,24 +587,55 @@ export const App: React.FC = () => {
 
   const insertSnippet = (snippet: string) => {
     const el = editorRef.current;
+    const isCustomTag = snippet.startsWith("[");
     if (!el) {
-      setText((prev) => `${prev}${prev.endsWith("\n") || !prev ? "" : "\n"}${snippet === "voice" ? "[voice1]\nРеплика" : "<pause=0.8>"}`);
+      const fallback =
+        snippet === "voice"
+          ? "[voice1]\nРеплика"
+          : isCustomTag
+            ? `${snippet} `
+            : "<pause=0.8>";
+      setText((prev) => `${prev}${prev.endsWith("\n") || !prev ? "" : "\n"}${fallback}`);
       return;
     }
     const start = el.selectionStart ?? text.length;
     const end = el.selectionEnd ?? text.length;
     const selectedText = text.slice(start, end);
     const needsLeadingNewline = snippet === "voice" && start > 0 && text[start - 1] !== "\n";
+    const needsLeadingSpace =
+      isCustomTag && start > 0 && !/[\s\n]/.test(text[start - 1]);
+    const needsTrailingSpace =
+      isCustomTag && end < text.length && !/[\s\n.,!?;:]/.test(text[end]);
     const toInsert =
       snippet === "voice"
         ? `${needsLeadingNewline ? "\n" : ""}[voice1]\n${selectedText || "Реплика"}`
-        : `<pause=0.8>`;
+        : isCustomTag
+          ? `${needsLeadingSpace ? " " : ""}${snippet}${needsTrailingSpace ? " " : ""}${selectedText}`
+          : `<pause=0.8>`;
     const updated = text.slice(0, start) + toInsert + text.slice(end);
+    const nextCursor = start + toInsert.length;
     setText(updated);
     if (stressPreview !== null && daemonReady) {
       void refreshStressPreview(updated, false);
     }
-    requestAnimationFrame(() => el.focus());
+    requestAnimationFrame(() => {
+      el.focus();
+      el.setSelectionRange(nextCursor, nextCursor);
+      setHasSelection(false);
+    });
+  };
+
+  const handleAutoMarkup = () => {
+    if (!text.trim()) return;
+    const nextText = autoMarkupDialogues(text);
+    if (nextText === text) {
+      return;
+    }
+    setText(nextText);
+    setDebouncedText(nextText);
+    if (stressPreview !== null && daemonReady) {
+      void refreshStressPreview(nextText, false);
+    }
   };
 
   const handlePreviewSample = async (samplePath: string) => {
@@ -782,6 +829,11 @@ export const App: React.FC = () => {
   };
 
   const handleStopUttPreview = () => {
+    uttPreviewAbortRef.current = true;
+    if (uttPreviewTimerRef.current !== null) {
+      window.clearTimeout(uttPreviewTimerRef.current);
+      uttPreviewTimerRef.current = null;
+    }
     if (uttPreviewAudioRef.current) {
       uttPreviewAudioRef.current.pause();
       uttPreviewAudioRef.current = null;
@@ -795,7 +847,10 @@ export const App: React.FC = () => {
   const resolveSelectionTarget = () => {
     const { raw: rawSelected, start: selStart } = getPreviewSelection();
     const uttText = rawSelected
-      .replace(/<\/?(?!pause\s*=)([a-zA-Z0-9_]+)(?:=[^>]+)?>/gi, " ")
+      .replace(/<\/?(?!pause\s*=)([a-zA-Zа-яА-ЯёЁ0-9_-]+)(?:=[^>]+)?>/gi, " ")
+      .replace(/^[ \t]*\[([a-zA-Zа-яА-ЯёЁ0-9_-]+)\][ \t]*$/gm, (full, tag: string) =>
+        isSpeechMarkTag(tag) ? full : " ",
+      )
       .trim();
     if (!uttText.replace(/<pause\s*=[^>]+>/gi, "").trim()) {
       return null;
@@ -868,7 +923,95 @@ export const App: React.FC = () => {
 
     setUttPreviewBusy(true);
     setGenError(null);
+    uttPreviewAbortRef.current = false;
     try {
+      const { raw: rawSelected } = getPreviewSelection();
+      const selParsed = parseMarkup(rawSelected);
+      const distinctSpeakers = new Set(
+        selParsed.items
+          .filter((it): it is Extract<typeof it, { type: "segment" }> => it.type === "segment")
+          .map((it) => it.speakerTag),
+      );
+
+      if (distinctSpeakers.size > 1) {
+        for (const tag of selParsed.speakerTags) {
+          if (!mapping[tag]) {
+            setGenError(`Назначьте голос для <${tag}>`);
+            return;
+          }
+        }
+        const steps: Array<{ kind: "audio"; wavPath: string } | { kind: "pause"; ms: number }> = [];
+        let prevSpeaker: string | null = null;
+        let lastHadPause = false;
+        let allCached = true;
+        let lastEngine: string = engine;
+        for (const item of selParsed.items) {
+          if (uttPreviewAbortRef.current) return;
+          if (item.type === "pause") {
+            steps.push({ kind: "pause", ms: Math.max(0, Math.round(item.seconds * 1000)) });
+            lastHadPause = true;
+            continue;
+          }
+          if (prevSpeaker !== null && prevSpeaker !== item.speakerTag && !lastHadPause && speakerChangePause > 0) {
+            steps.push({ kind: "pause", ms: Math.round(speakerChangePause * 1000) });
+          }
+          lastHadPause = false;
+          prevSpeaker = item.speakerTag;
+          const spPath = mapping[item.speakerTag];
+          const spSample = voices.find((v) => v.path === spPath);
+          const segRes = await invoke<{
+            wav_path: string;
+            cached: boolean;
+            draft: boolean;
+            engine: string;
+          }>("preview_utterance", {
+            text: item.text,
+            engine,
+            qwenModel: engine === "qwen" ? qwenModel : undefined,
+            samplePath: spPath,
+            refText: spSample?.transcript ?? "",
+            draft: false,
+          });
+          allCached = allCached && segRes.cached;
+          lastEngine = segRes.engine;
+          steps.push({ kind: "audio", wavPath: segRes.wav_path });
+        }
+
+        if (uttPreviewAbortRef.current || steps.length === 0) return;
+        setUttPreviewBusy(false);
+        setUttPreviewPlaying(true);
+        setLastGenStats(`Превью (${distinctSpeakers.size} гол.) · ${lastEngine} · ${allCached ? "кэш" : "полное"}`);
+
+        const playStep = (idx: number) => {
+          if (uttPreviewAbortRef.current || idx >= steps.length) {
+            setUttPreviewPlaying(false);
+            uttPreviewAudioRef.current = null;
+            return;
+          }
+          const step = steps[idx];
+          if (step.kind === "pause") {
+            uttPreviewTimerRef.current = window.setTimeout(() => {
+              uttPreviewTimerRef.current = null;
+              playStep(idx + 1);
+            }, step.ms);
+            return;
+          }
+          const audio = new Audio(convertFileSrc(step.wavPath));
+          uttPreviewAudioRef.current = audio;
+          audio.onended = () => playStep(idx + 1);
+          audio.onerror = () => {
+            setUttPreviewPlaying(false);
+            uttPreviewAudioRef.current = null;
+          };
+          void audio.play().catch(() => {
+            setUttPreviewPlaying(false);
+            uttPreviewAudioRef.current = null;
+          });
+        };
+        playStep(0);
+        return;
+      }
+
       const res = await invoke<{
         wav_path: string;
         cached: boolean;
@@ -880,8 +1023,9 @@ export const App: React.FC = () => {
         qwenModel: engine === "qwen" ? qwenModel : undefined,
         samplePath,
         refText: sample?.transcript ?? "",
-        draft: true,
+        draft: false,
       });
+      if (uttPreviewAbortRef.current) return;
       const audio = new Audio(convertFileSrc(res.wav_path));
       uttPreviewAudioRef.current = audio;
       setUttPreviewPlaying(true);
@@ -1225,6 +1369,12 @@ export const App: React.FC = () => {
       case "menu-models":
         setModelsManagerOpen(true);
         break;
+      case "menu-denoise":
+        setDenoiseSamplePath((prev) => (prev && voices.some((v) => v.path === prev) ? prev : (voices[0]?.path ?? "")));
+        setDenoiseError(null);
+        setDenoiseResult(null);
+        setDenoiseOpen(true);
+        break;
       case "menu-mcp":
         setMcpOpen(true);
         break;
@@ -1313,6 +1463,93 @@ export const App: React.FC = () => {
         }}
         onClose={() => setVoiceDesignTag(null)}
       />
+      {denoiseOpen && (
+        <div className="modal-backdrop" onClick={() => !denoiseBusy && setDenoiseOpen(false)}>
+          <div className="modal-card voice-design-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+              <div className="modal-title-group">
+                <h3>Убрать шум (DPDFNet2)</h3>
+              </div>
+              <button
+                className="btn-ghost btn-sm"
+                disabled={denoiseBusy}
+                onClick={() => setDenoiseOpen(false)}
+                type="button"
+              >
+                Закрыть
+              </button>
+            </div>
+            <div className="vd-body">
+              <p className="vd-hint">
+                Очистка голосового сэмпла от фонового шума на CPU (DPDFNet2, 48 кГц). Оригинал сохраняется, рядом создаётся копия <code>*_clean.wav</code>.
+              </p>
+              <label className="vd-field">
+                <span>Голосовой сэмпл</span>
+                <select
+                  value={denoiseSamplePath}
+                  disabled={denoiseBusy || voices.length === 0}
+                  onChange={(e) => {
+                    setDenoiseSamplePath(e.target.value);
+                    setDenoiseResult(null);
+                    setDenoiseError(null);
+                  }}
+                >
+                  {voices.length === 0 && <option value="">Нет загруженных сэмплов</option>}
+                  {voices.map((v) => (
+                    <option key={v.path} value={v.path}>
+                      {v.name}{v.quality ? ` (${v.quality.status.toUpperCase()}, SNR ${v.quality.snr_db} дБ)` : ""}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {denoiseError && <div className="error-banner">{denoiseError}</div>}
+              {denoiseResult && (
+                <div className="vd-hint" style={{ color: "#4ade80" }}>
+                  Готово: <code>{denoiseResult.output_path.split("/").pop()}</code>
+                  {denoiseResult.before_quality && denoiseResult.quality && (
+                    <> · SNR: {denoiseResult.before_quality.snr_db} дБ → {denoiseResult.quality.snr_db} дБ</>
+                  )}
+                </div>
+              )}
+            </div>
+            <div className="vd-footer">
+              <div className="vd-hint">
+                {modelCache?.dpdfnet2
+                  ? "Модель DPDFNet2 скачана и готова."
+                  : "При первом запуске модель (~8 МБ) скачается автоматически."}
+              </div>
+              <div className="vd-footer-actions">
+                <button
+                  className="btn-primary btn-sm"
+                  disabled={!daemonReady || denoiseBusy || !denoiseSamplePath}
+                  onClick={async () => {
+                    setDenoiseBusy(true);
+                    setDenoiseError(null);
+                    setDenoiseResult(null);
+                    try {
+                      const res = await invoke<{
+                        output_path: string;
+                        before_quality?: VoiceSampleQuality;
+                        quality?: VoiceSampleQuality;
+                      }>("denoise_voice_sample", { samplePath: denoiseSamplePath });
+                      setDenoiseResult(res);
+                      setModelCache((cache) => (cache ? { ...cache, dpdfnet2: true } : cache));
+                      await refreshSavedVoices();
+                    } catch (e) {
+                      setDenoiseError(String(e));
+                    } finally {
+                      setDenoiseBusy(false);
+                    }
+                  }}
+                  type="button"
+                >
+                  {denoiseBusy ? "Очистка…" : "Очистить шум"}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
       {/* Top Studio Bar */}
       <header className="studio-topbar">
         <div className="brand">
@@ -1468,6 +1705,15 @@ export const App: React.FC = () => {
               <button className="btn-ghost btn-sm" onClick={() => insertSnippet("voice")} type="button">
                 + [voice]
               </button>
+              <button
+                className="btn-ghost btn-sm"
+                disabled={!text.trim()}
+                onClick={handleAutoMarkup}
+                title="Автоматически разметить диалоги на [narrator], [voice1], [voice2]"
+                type="button"
+              >
+                Авторазметка
+              </button>
               <button className="btn-ghost btn-sm" onClick={() => insertSnippet("pause")} type="button">
                 + &lt;pause&gt;
               </button>
@@ -1485,6 +1731,23 @@ export const App: React.FC = () => {
               </label>
             </div>
           </div>
+
+          {SPEECH_MARKS.some((m) => m.supportedEngines.includes(engine)) && (
+            <div className="editor-marks-bar" aria-label="Маркеры речи">
+              <span className="marks-bar-label">Маркеры:</span>
+              {SPEECH_MARKS.filter((m) => m.supportedEngines.includes(engine)).map((mark) => (
+                <button
+                  key={mark.tag}
+                  className="btn-ghost btn-sm mark-btn mark-supported"
+                  onClick={() => insertSnippet(mark.tag)}
+                  title={`${mark.label} — поддерживается движком ${engine}`}
+                  type="button"
+                >
+                  {mark.tag}
+                </button>
+              ))}
+            </div>
+          )}
 
           <div className="editor-split">
             <textarea
@@ -1582,6 +1845,23 @@ export const App: React.FC = () => {
                       {selectedVoice && engine === "qwen" && (
                         <span className={`tx-badge ${selectedVoice.has_transcript ? "has-tx" : ""}`}>
                           {selectedVoice.has_transcript ? ".txt" : "Whisper"}
+                        </span>
+                      )}
+                      {selectedVoice?.quality && (
+                        <span
+                          className={`quality-badge quality-${selectedVoice.quality.status}`}
+                          title={
+                            `${selectedVoice.quality.duration_sec}с · SNR ${selectedVoice.quality.snr_db} дБ · Peak ${selectedVoice.quality.peak_db} dB\n` +
+                            (selectedVoice.quality.issues.length > 0
+                              ? `${selectedVoice.quality.issues.join("; ")}. ${selectedVoice.quality.advice}`
+                              : selectedVoice.quality.advice)
+                          }
+                        >
+                          {selectedVoice.quality.status === "ok"
+                            ? "OK"
+                            : selectedVoice.quality.status === "warn"
+                              ? selectedVoice.quality.issues[0] || "Внимание"
+                              : selectedVoice.quality.issues[0] || "Брак"}
                         </span>
                       )}
                     </div>

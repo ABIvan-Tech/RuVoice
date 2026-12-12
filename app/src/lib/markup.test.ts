@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { autoMapVoices, getMissingMappedTags, parseMarkup, VoiceSample } from "./markup";
+import { autoMapVoices, autoMarkupDialogues, getMissingMappedTags, parseMarkup, VoiceSample } from "./markup";
 
 const VOICES: VoiceSample[] = [
   { id: "narrator", name: "narrator", path: "/voices/narrator.wav", has_transcript: true, transcript: "Привет" },
@@ -93,5 +93,32 @@ describe("voice mapping", () => {
       narrator: "/voices/narrator.wav",
     });
     expect(getMissingMappedTags(tags, mapped, VOICES)).toEqual(["voice2"]);
+  });
+});
+
+describe("speech marks and auto-markup", () => {
+  it("keeps standalone speech marks inside current speaker text", () => {
+    const res = parseMarkup("[voice1]\n[laugh]\nПривет!");
+    expect(res.errors).toEqual([]);
+    expect(res.speakerTags).toEqual(["voice1"]);
+    expect(res.items[0]).toMatchObject({
+      type: "segment",
+      speakerTag: "voice1",
+    });
+  });
+
+  it("splits Russian em-dash dialogue into narrator and voice tags", () => {
+    const input = [
+      "Полночь наступила внезапно.",
+      "— Привет! — сказал Борис. — Как дела?",
+      "— Отлично, — ответила Мира.",
+    ].join("\n");
+    const out = autoMarkupDialogues(input);
+    expect(out).toContain("[narrator]\nПолночь наступила внезапно.");
+    expect(out).toContain("[voice1]\nПривет!");
+    expect(out).toContain("[narrator]\nсказал Борис.");
+    expect(out).toContain("[voice1]\nКак дела?");
+    expect(out).toContain("[voice2]\nОтлично,");
+    expect(out).toContain("[narrator]\nответила Мира.");
   });
 });

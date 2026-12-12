@@ -10,7 +10,7 @@ export type VoiceDesignModelKey =
   | "custom_06b_8bit"
   | "custom_17b_8bit"
   | "custom_17b_bf16";
-export type ModelName = EngineKind | QwenBaseModelKey | "whisper" | VoiceDesignModelKey;
+export type ModelName = EngineKind | QwenBaseModelKey | "whisper" | "dpdfnet2" | VoiceDesignModelKey;
 export type ModelCache = Partial<Record<ModelName, boolean>> & Record<EngineKind | "whisper", boolean>;
 
 interface Download {
@@ -32,6 +32,7 @@ export const MODEL_LABELS: Record<ModelName, string> = {
   qwen_06b_base_8bit: "Qwen3-TTS 0.6B Base (8bit)",
   chatterbox: "Chatterbox Multilingual v3",
   whisper: "Whisper large-v3-turbo",
+  dpdfnet2: "DPDFNet2 (шумодав 48 кГц)",
   voice_design: "Qwen3-TTS-1.7B-VoiceDesign-8bit",
   voice_design_4bit: "Qwen3-TTS-1.7B-VoiceDesign-4bit",
   voice_design_6bit: "Qwen3-TTS-1.7B-VoiceDesign-6bit",
@@ -50,8 +51,8 @@ const MODEL_GROUPS: Array<{ title: string; models: ModelName[]; selectableEngine
     selectableEngine: true,
   },
   {
-    title: "Подготовка сэмплов (транскрибация)",
-    models: ["whisper"],
+    title: "Подготовка сэмплов (транскрибация и шумодав)",
+    models: ["whisper", "dpdfnet2"],
   },
   {
     title: "Синтез голосов (CustomVoice и VoiceDesign)",

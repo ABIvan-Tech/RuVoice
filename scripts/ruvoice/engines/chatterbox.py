@@ -11,6 +11,7 @@ import soundfile as sf
 from ..audio import apply_smooth_fades
 from ..chunker import split_sentences_for_chatterbox
 from ..download import ensure_hf_model_downloaded, resolve_hf_model_path
+from ..speech_marks import sanitize_speech_marks
 from ..stress import prepare_text_for_chatterbox
 from .qwen import GenerationCancelled, _maybe_set_seed
 
@@ -60,6 +61,7 @@ def synthesize_chatterbox_text(
     if cancel_event is not None and cancel_event.is_set():
         raise GenerationCancelled("Cancelled before synthesis")
 
+    text = sanitize_speech_marks(text, "chatterbox")
     if no_chunk:
         chunks = [text.strip()]
     else:
