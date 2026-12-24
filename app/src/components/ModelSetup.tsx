@@ -13,7 +13,7 @@ export type VoiceDesignModelKey =
 export type ModelName = EngineKind | QwenBaseModelKey | "whisper" | "dpdfnet2" | VoiceDesignModelKey;
 export type ModelCache = Partial<Record<ModelName, boolean>> & Record<EngineKind | "whisper", boolean>;
 
-interface Download {
+export interface Download {
   model?: ModelName | null;
   status: "idle" | "running" | "cancelling" | "completed" | "failed" | "cancelled";
   downloaded_bytes?: number;
