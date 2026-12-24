@@ -1819,7 +1819,28 @@ export const App: React.FC = () => {
             {parsed.speakerTags.length === 0 ? (
               <div className="empty-hint">Введите текст слева, чтобы назначить голоса.</div>
             ) : voices.length === 0 ? (
-              <div className="empty-hint">Выберите папку с .wav / .mp3 сэмплами в верхней панели.</div>
+              <div className="onboarding-empty">
+                <p className="onboarding-title">Нужны голоса для озвучки</p>
+                <p className="empty-hint">
+                  RuVoice клонирует голос по сэмплу речи. В комплекте уже есть демо-голоса — можно попробовать сразу, без настройки.
+                </p>
+                <div className="onboarding-actions">
+                  <button
+                    className="btn-generate btn-sm"
+                    type="button"
+                    disabled={!daemonReady || demoBusy}
+                    onClick={() => void handleDemo()}
+                  >
+                    {demoBusy ? "Загрузка…" : "Попробовать демосцену"}
+                  </button>
+                  <button className="btn-ghost btn-sm" type="button" onClick={() => void handlePickFolder()}>
+                    Выбрать свои сэмплы…
+                  </button>
+                </div>
+                <p className="onboarding-note">
+                  Свои голоса — папка с .wav или .mp3 (10–15 с чистой речи) и, по желанию, одноимёнными .txt-транскриптами.
+                </p>
+              </div>
             ) : (
               parsed.speakerTags.map((tag, idx) => {
                 const selectedPath = mapping[tag] ?? "";
