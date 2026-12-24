@@ -120,6 +120,26 @@ interface PersistedJobPayload {
   error?: string | null;
 }
 
+function formatProgressPercent(value: number): string {
+  if (value <= 0) return "0%";
+  if (value < 0.1) return "<0.1%";
+  if (value < 10) return `${value.toFixed(1)}%`;
+  return `${Math.round(value)}%`;
+}
+
+function formatDuration(seconds: number): string {
+  const total = Math.max(0, Math.round(seconds));
+  if (total < 60) return `${total} с`;
+  const minutes = Math.floor(total / 60);
+  if (minutes < 60) return `${minutes} мин`;
+  const hours = Math.floor(minutes / 60);
+  const remMinutes = minutes % 60;
+  if (hours < 24) return remMinutes > 0 ? `${hours} ч ${remMinutes} мин` : `${hours} ч`;
+  const days = Math.floor(hours / 24);
+  const remHours = hours % 24;
+  return remHours > 0 ? `${days} д ${remHours} ч` : `${days} д`;
+}
+
 function playerSegments(result: BatchResult): SegmentMeta[] {
   if (!result.utterances?.length) return result.segments;
   const byUtterance = new Map<number, SegmentMeta>();
@@ -259,6 +279,7 @@ export const App: React.FC = () => {
   const generatingRef = useRef(false);
   const activeJobIdRef = useRef<string | null>(null);
   const jobStartedAtRef = useRef<number>(0);
+  const synthStartedAtRef = useRef<number | null>(null);
 
   const [cancelling, setCancelling] = useState(false);
   const [progress, setProgress] = useState<ProgressPayload | null>(null);
@@ -514,6 +535,16 @@ export const App: React.FC = () => {
     }, 500);
     return () => clearInterval(id);
   }, [generating]);
+
+  useEffect(() => {
+    if (!generating) {
+      synthStartedAtRef.current = null;
+      return;
+    }
+    if (progress?.stage === "synthesizing" && synthStartedAtRef.current === null) {
+      synthStartedAtRef.current = Date.now();
+    }
+  }, [generating, progress?.stage]);
 
   const handleDemo = async () => {
     setDemoBusy(true);
@@ -1077,7 +1108,10 @@ export const App: React.FC = () => {
     if (!generating || !progress) return 0;
     if (progress.stage === "downloading_model") {
       if (progress.total_bytes && progress.total_bytes > 0) {
-        return Math.min(99, Math.round(((progress.downloaded_bytes ?? 0) / progress.total_bytes) * 100));
+        return Math.min(
+          99,
+          Math.round(((progress.downloaded_bytes ?? 0) / progress.total_bytes) * 1000) / 10,
+        );
       }
       return Math.min(99, Math.max(2, progress.beat_index || 2));
     }
@@ -1087,8 +1121,17 @@ export const App: React.FC = () => {
     const segDone = Math.max(0, progress.segment_index - 1);
     const beatTotal = Math.max(1, progress.total_beats);
     const beatFrac = Math.min(1, Math.max(0, progress.beat_index / beatTotal));
-    return Math.min(99, Math.round(((segDone + beatFrac) / segTotal) * 100));
+    return Math.min(99, Math.round(((segDone + beatFrac) / segTotal) * 1000) / 10);
   }, [generating, progress]);
+
+  const etaSeconds = useMemo(() => {
+    if (!generating || progress?.stage !== "synthesizing" || !synthStartedAtRef.current) return null;
+    const fraction = progressPercent / 100;
+    if (fraction <= 0.001) return null;
+    const synthElapsed = (Date.now() - synthStartedAtRef.current) / 1000;
+    if (synthElapsed < 5) return null;
+    return (synthElapsed * (1 - fraction)) / fraction;
+  }, [generating, progress?.stage, progressPercent, elapsedSec]);
 
   const progressLabel = useMemo(() => {
     if (!generating) return lastGenStats;
@@ -1107,7 +1150,12 @@ export const App: React.FC = () => {
     if (progress.stage === "loading_model") {
       return `Загрузка модели ${engine === "qwen" ? "Qwen3-TTS" : "Chatterbox"} в Metal…`;
     }
-    return `Синтез <${progress.speaker_tag}> · сегмент ${progress.segment_index}/${progress.total_segments} · бит ${progress.beat_index}/${progress.total_beats}`;
+    const parts = [`Синтез <${progress.speaker_tag}>`];
+    if (progress.total_segments > 1) {
+      parts.push(`сегмент ${progress.segment_index}/${progress.total_segments}`);
+    }
+    parts.push(`фрагмент ${progress.beat_index}/${progress.total_beats}`);
+    return parts.join(" · ");
   }, [generating, cancelling, progress, engine, lastGenStats]);
 
   const needsWhisperPrep = useMemo(() => {
@@ -1202,6 +1250,7 @@ export const App: React.FC = () => {
       };
     });
 
+    synthStartedAtRef.current = null;
     jobStartedAtRef.current = Date.now();
     try {
       const started = await invoke<{ job_id: string }>("start_job", {
@@ -1237,6 +1286,7 @@ export const App: React.FC = () => {
       beat_index: 0,
       total_beats: 1,
     });
+    synthStartedAtRef.current = null;
     jobStartedAtRef.current = Date.now();
     try {
       const resumed = await invoke<{ job_id: string }>("resume_job", { jobId: target.jobId });
@@ -1921,7 +1971,7 @@ export const App: React.FC = () => {
                         ? `${uttPreviewElapsed}с`
                         : progress?.stage === "loading_model"
                           ? `${elapsedSec}с`
-                          : `${progressPercent}% · ${elapsedSec}с`}
+                          : `${formatProgressPercent(progressPercent)} · ${elapsedSec}с`}
                     </span>
                   )}
                 </div>
@@ -1940,6 +1990,9 @@ export const App: React.FC = () => {
                     style={{ width: generating ? `${progressPercent}%` : "100%" }}
                   />
                 </div>
+                {etaSeconds !== null && !uttPreviewBusy && (
+                  <div className="progress-eta">Осталось примерно {formatDuration(etaSeconds)}</div>
+                )}
               </div>
             )}
 
