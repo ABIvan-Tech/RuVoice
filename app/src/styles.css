@@ -627,6 +627,11 @@ button:disabled {
   font-size: 11px;
 }
 
+.progress-eta {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
 .progress-track {
   height: 5px;
   border-radius: 999px;
