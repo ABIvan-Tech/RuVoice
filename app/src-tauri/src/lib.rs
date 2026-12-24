@@ -227,22 +227,23 @@ fn resolve_runtime_paths(app: &AppHandle, data_dir: &Path) -> Result<RuntimePath
     Err("Не удалось найти scripts/voice_daemon.py ни в репозитории, ни в ресурсах приложения".to_string())
 }
 
-fn find_system_python310() -> Option<PathBuf> {
+fn find_system_python() -> Option<PathBuf> {
+    // requirements.lock pins networkx==3.7, which requires Python >= 3.12.
     let mut candidates: Vec<PathBuf> = vec![
         "/opt/homebrew/bin/python3.12".into(),
-        "/opt/homebrew/bin/python3.11".into(),
         "/opt/homebrew/bin/python3.13".into(),
+        "/opt/homebrew/bin/python3.14".into(),
         "/opt/homebrew/bin/python3".into(),
         "/opt/homebrew/opt/python@3.12/bin/python3.12".into(),
-        "/opt/homebrew/opt/python@3.11/bin/python3.11".into(),
         "/opt/homebrew/opt/python@3.13/bin/python3.13".into(),
+        "/opt/homebrew/opt/python@3.14/bin/python3.14".into(),
         "/usr/local/bin/python3.12".into(),
-        "/usr/local/bin/python3.11".into(),
         "/usr/local/bin/python3.13".into(),
+        "/usr/local/bin/python3.14".into(),
         "/usr/local/bin/python3".into(),
         "/Library/Frameworks/Python.framework/Versions/3.12/bin/python3.12".into(),
-        "/Library/Frameworks/Python.framework/Versions/3.11/bin/python3.11".into(),
         "/Library/Frameworks/Python.framework/Versions/3.13/bin/python3.13".into(),
+        "/Library/Frameworks/Python.framework/Versions/3.14/bin/python3.14".into(),
     ];
 
     if let Ok(home) = std::env::var("HOME") {
@@ -259,17 +260,16 @@ fn find_system_python310() -> Option<PathBuf> {
 
     candidates.extend([
         "python3.12".into(),
-        "python3.11".into(),
         "python3.13".into(),
+        "python3.14".into(),
         "python3".into(),
-        "/usr/bin/python3".into(),
     ]);
 
     for cand in candidates {
         let ok = Command::new(&cand)
             .args([
                 "-c",
-                "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)",
+                "import sys; sys.exit(0 if sys.version_info >= (3, 12) else 1)",
             ])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -344,8 +344,8 @@ fn ensure_venv_python(app: &AppHandle, paths: &RuntimePaths, log_path: &Path) ->
         let _ = fs::remove_dir_all(&paths.venv_dir);
     }
 
-    let sys_py = find_system_python310().ok_or_else(|| {
-        "Не найден Python 3.10+. Установите Homebrew Python: brew install python@3.12 и нажмите «Повторить»."
+    let sys_py = find_system_python().ok_or_else(|| {
+        "Не найден Python 3.12+. Установите Homebrew Python: brew install python@3.12 и нажмите «Повторить»."
             .to_string()
     })?;
 
