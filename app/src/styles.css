@@ -239,6 +239,31 @@ body,
   padding: 6px 16px;
 }
 
+.download-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  background: rgba(56, 189, 248, 0.12);
+  border-bottom: 1px solid rgba(56, 189, 248, 0.3);
+  padding: 8px 16px;
+}
+
+.download-banner-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.download-banner-label {
+  color: #7dd3fc;
+  font-size: 12px;
+}
+
+.download-banner .progress-track {
+  background: rgba(148, 163, 184, 0.2);
+}
+
 .top-alert {
   display: flex;
   align-items: center;

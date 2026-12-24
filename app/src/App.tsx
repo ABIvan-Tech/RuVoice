@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { MODEL_LABELS, ModelSetup, ModelCache, ModelName, formatBytes } from "./components/ModelSetup";
+import { Download, MODEL_LABELS, ModelSetup, ModelCache, ModelName, formatBytes } from "./components/ModelSetup";
 import { DictionaryEntry, DictionaryModal } from "./components/DictionaryModal";
 import { McpModal } from "./components/McpModal";
 import { LicensesModal } from "./components/LicensesModal";
@@ -155,6 +155,7 @@ export const App: React.FC = () => {
   const [daemonError, setDaemonError] = useState<string | null>(null);
   const [modelCache, setModelCache] = useState<ModelCache | null>(null);
   const [setupModel, setSetupModel] = useState<ModelName | null>(null);
+  const [modelDownload, setModelDownload] = useState<Download | null>(null);
   const [modelsManagerOpen, setModelsManagerOpen] = useState(false);
   const setupOffered = useRef(Boolean(localStorage.getItem("ruvoice.modelSetupSeen")));
   const [completedInput, setCompletedInput] = useState(readCompletedInput);
@@ -1131,6 +1132,36 @@ export const App: React.FC = () => {
     setSetupModel(null);
   };
 
+  useEffect(() => {
+    if (!daemonReady) {
+      setModelDownload(null);
+      return;
+    }
+    let active = true;
+    const refresh = async () => {
+      try {
+        const value = await invoke<Download>("get_model_download");
+        if (active) setModelDownload(value);
+      } catch {
+        // The daemon may be restarting; the next poll will pick it up.
+      }
+    };
+    void refresh();
+    const timer = setInterval(refresh, 1000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [daemonReady]);
+
+  const handleCancelModelDownload = async () => {
+    try {
+      setModelDownload(await invoke<Download>("cancel_model_download"));
+    } catch (e) {
+      setScanError(String(e));
+    }
+  };
+
   const handleGenerate = async () => {
     if (generatingRef.current || !daemonReady) return;
     const immediateParsed = parseMarkup(text);
@@ -1634,6 +1665,38 @@ export const App: React.FC = () => {
         </div>
       )}
       {scanError && <div className="top-alert"><span className="top-alert-text">{scanError}</span></div>}
+      {(modelDownload?.status === "running" || modelDownload?.status === "cancelling") && (() => {
+        const model = modelDownload.model ?? null;
+        const total = modelDownload.total_bytes || (model ? modelSizes[model] ?? 0 : 0);
+        const downloaded = modelDownload.downloaded_bytes ?? 0;
+        const percent = total > 0 ? Math.min(100, Math.round((downloaded / total) * 100)) : null;
+        const cancelling = modelDownload.status === "cancelling";
+        return (
+          <div className="download-banner" role="status">
+            <div className="download-banner-head">
+              <span className="download-banner-label">
+                Скачивается модель{model ? ` ${MODEL_LABELS[model]}` : ""} · {formatBytes(downloaded)}
+                {total > 0 ? ` / ${formatBytes(total)}` : ""}
+                {percent !== null ? ` · ${percent}%` : ""}
+              </span>
+              <button
+                className="btn-cancel btn-sm"
+                type="button"
+                disabled={cancelling}
+                onClick={() => void handleCancelModelDownload()}
+              >
+                {cancelling ? "Отмена…" : "Отменить"}
+              </button>
+            </div>
+            <div className="progress-track">
+              <div
+                className={`progress-fill ${percent === null ? "indeterminate" : ""}`}
+                style={{ width: percent === null ? "100%" : `${percent}%` }}
+              />
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Main Split Workspace */}
       <main
