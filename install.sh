@@ -13,11 +13,11 @@ if [ "$OS_NAME" != "Darwin" ] || [ "$ARCH_NAME" != "arm64" ]; then
   echo "⚠ Внимание: RuVoice рассчитан на macOS Apple Silicon (arm64), обнаружено: $OS_NAME ($ARCH_NAME)."
 fi
 
-# 1. Find suitable Python >= 3.10
+# 1. Find suitable Python >= 3.12 (requirements.lock pins networkx==3.7, which needs Python >= 3.12)
 PYTHON_BIN=""
-for candidate in python3.12 python3.11 python3.13 /opt/homebrew/bin/python3.12 /opt/homebrew/bin/python3.11 /opt/homebrew/bin/python3 python3; do
+for candidate in python3.12 python3.13 python3.14 /opt/homebrew/bin/python3.12 /opt/homebrew/bin/python3.13 /opt/homebrew/bin/python3.14 /opt/homebrew/bin/python3 python3; do
   if command -v "$candidate" >/dev/null 2>&1; then
-    if "$candidate" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)' 2>/dev/null; then
+    if "$candidate" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 12) else 1)' 2>/dev/null; then
       PYTHON_BIN="$(command -v "$candidate")"
       break
     fi
@@ -25,7 +25,7 @@ for candidate in python3.12 python3.11 python3.13 /opt/homebrew/bin/python3.12 /
 done
 
 if [ -z "$PYTHON_BIN" ]; then
-  echo "✕ Не найден Python 3.10+ (рекомендуется Python 3.12)."
+  echo "✕ Не найден Python 3.12+."
   echo "  Установите через Homebrew: brew install python@3.12"
   exit 1
 fi
