@@ -2373,6 +2373,7 @@ pub fn run() {
                 ],
             )?;
 
+            let onboarding_item = MenuItem::with_id(app, "menu-onboarding", "С чего начать…", true, None::<&str>)?;
             let demo_item = MenuItem::with_id(app, "menu-demo", "Демосцена", true, None::<&str>)?;
             let stress_preview_item = MenuItem::with_id(app, "menu-stress-preview", "Просмотреть ударения", true, None::<&str>)?;
             let utt_preview_item = MenuItem::with_id(app, "menu-utt-preview", "Прослушать выделенное", true, None::<&str>)?;
@@ -2384,6 +2385,7 @@ pub fn run() {
                 "Инструменты",
                 true,
                 &[
+                    &onboarding_item,
                     &demo_item,
                     &stress_preview_item,
                     &utt_preview_item,

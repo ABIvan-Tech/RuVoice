@@ -902,6 +902,79 @@ button:disabled {
   border-radius: 12px;
 }
 
+.onboarding-modal {
+  position: relative;
+  width: min(520px, calc(100vw - 32px));
+}
+
+.onboarding-close {
+  position: absolute;
+  top: 10px;
+  right: 12px;
+  border: none;
+  background: transparent;
+  color: #94a3b8;
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 4px 6px;
+}
+
+.onboarding-close:hover {
+  color: #e2e8f0;
+}
+
+.onboarding-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 24px 14px 0;
+}
+
+.onboarding-step {
+  font-size: 11px;
+  color: #64748b;
+  border: 1px solid #334155;
+  border-radius: 999px;
+  padding: 2px 8px;
+}
+
+.onboarding-step.active {
+  color: #7dd3fc;
+  border-color: #38bdf8;
+  background: rgba(56, 189, 248, 0.12);
+}
+
+.onboarding-step.done {
+  color: #34d399;
+  border-color: rgba(52, 211, 153, 0.4);
+}
+
+.onboarding-text {
+  margin: 0 0 10px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: #cbd5e1;
+}
+
+.onboarding-list {
+  margin: 0 0 12px;
+  padding-left: 18px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: #cbd5e1;
+}
+
+.onboarding-list li + li {
+  margin-top: 4px;
+}
+
+.onboarding-ok {
+  margin: 0 0 10px;
+  font-size: 13px;
+  color: #34d399;
+}
+
 .model-setup.model-manager {
   width: min(640px, calc(100vw - 32px));
   max-height: min(82vh, 720px);

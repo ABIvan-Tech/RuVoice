@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { MODEL_LABELS, ModelSetup, ModelCache, ModelName, formatBytes } from "./components/ModelSetup";
+import { OnboardingModal } from "./components/OnboardingModal";
 import { DictionaryEntry, DictionaryModal } from "./components/DictionaryModal";
 import { McpModal } from "./components/McpModal";
 import { LicensesModal } from "./components/LicensesModal";
@@ -155,6 +156,16 @@ export const App: React.FC = () => {
   const [daemonError, setDaemonError] = useState<string | null>(null);
   const [modelCache, setModelCache] = useState<ModelCache | null>(null);
   const [setupModel, setSetupModel] = useState<ModelName | null>(null);
+  const [onboardingOpen, setOnboardingOpen] = useState(() => {
+    try {
+      return (
+        !localStorage.getItem("ruvoice.onboardingSeen.v1") &&
+        !localStorage.getItem("ruvoice.modelSetupSeen")
+      );
+    } catch {
+      return true;
+    }
+  });
   const [modelsManagerOpen, setModelsManagerOpen] = useState(false);
   const setupOffered = useRef(Boolean(localStorage.getItem("ruvoice.modelSetupSeen")));
   const [completedInput, setCompletedInput] = useState(readCompletedInput);
@@ -1121,14 +1132,25 @@ export const App: React.FC = () => {
   }, [engine, voices, parsed.speakerTags, mapping]);
 
   useEffect(() => {
-    if (!modelCache || setupOffered.current) return;
+    if (!modelCache || setupOffered.current || onboardingOpen) return;
     setupOffered.current = true;
     setSetupModel(modelCache[engine] || !modelCache.chatterbox ? engine : "chatterbox");
-  }, [modelCache, engine]);
+  }, [modelCache, engine, onboardingOpen]);
 
   const closeSetup = () => {
     localStorage.setItem("ruvoice.modelSetupSeen", "1");
     setSetupModel(null);
+  };
+
+  const closeOnboarding = () => {
+    try {
+      localStorage.setItem("ruvoice.onboardingSeen.v1", "1");
+      localStorage.setItem("ruvoice.modelSetupSeen", "1");
+    } catch {
+      // Onboarding will be offered again next launch if storage is unavailable.
+    }
+    setupOffered.current = true;
+    setOnboardingOpen(false);
   };
 
   const handleGenerate = async () => {
@@ -1381,6 +1403,9 @@ export const App: React.FC = () => {
       case "menu-licenses":
         setLicensesOpen(true);
         break;
+      case "menu-onboarding":
+        setOnboardingOpen(true);
+        break;
       case "menu-demo":
         if (daemonReady && !generating && !demoBusy) void handleDemo();
         break;
@@ -1400,6 +1425,29 @@ export const App: React.FC = () => {
 
   return (
     <div className={`studio-shell ${draggingResizer ? "is-resizing" : ""}`}>
+      {onboardingOpen && daemonReady && modelCache && (
+        <OnboardingModal
+          cache={modelCache}
+          sizes={modelSizes}
+          activeModel={engine === "qwen" ? qwenModel : "chatterbox"}
+          onModelCached={(model) =>
+            setModelCache((cache) => (cache ? { ...cache, [model]: true } : cache))
+          }
+          onOpenModels={() => {
+            closeOnboarding();
+            setModelsManagerOpen(true);
+          }}
+          onUseDemo={() => {
+            closeOnboarding();
+            void handleDemo();
+          }}
+          onPickFolder={() => {
+            closeOnboarding();
+            void handlePickFolder();
+          }}
+          onClose={closeOnboarding}
+        />
+      )}
       {setupModel && modelCache && (
         <ModelSetup
           key={setupModel}
